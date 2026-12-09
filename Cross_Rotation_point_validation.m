@@ -16,16 +16,17 @@ addpath(fullfile(pwd, 'util', 'plyread'));
 PARAMS.PLY_DIR  = fullfile(pwd, 'tmp', 'surfaces_after_curvature_filter');
 PARAMS.PLY_NAME = '';   % '' = run ALL .ply in PLY_DIR; otherwise only this one, e.g. 'loftsurf_8_17_reverse.ply'
                         % (.ply extension optional; a cell array of names or a wildcard such as 'loftsurf_8_17_*' also works)
-PARAMS.GT_FILE  = fullfile(pwd, 'data', 'ABC-NEF', '00000325', ...
-    '00000325_3062bccff48e47a2b9de05e3_trimesh_020.obj');
+PARAMS.GT_FILE  = fullfile(pwd, 'data', 'ABC-NEF', '00000146', ...
+    '00000146_1d9ece3a9c8348a5a11e7153_trimesh_000.obj');
 PARAMS.VIEW_ID  = 'all';   % 0-based view id for the 2D edge visualization: a single id, a vector (e.g. [3 10 20]),
-                           % or 'all' for every view (0..n_views-1, 0-49 here)
-PARAMS.CORRESP_JSON = fullfile(pwd, 'tools', 'GT_edge_corresp_ABC_NEF', 'GT_3D_2D_assoc_0325.json');
+                            % or 'all' for every view (0..n_views-1, 0-49 here)
+PARAMS.CORRESP_JSON = fullfile(pwd, 'tools', 'GT_edge_corresp_ABC_NEF', 'GT_3D_2D_assoc_0146.json');
 PARAMS.GRID_CELL_SIZE = 5;  % pixels; only used to look up the lit points, the grid is not drawn (0 = no lit points)
 PARAMS.INTERP_STEPS = 10;   % number of in-between curves between curve 1 and curve 2
+PARAMS.LOFT_DIVD = 30;      % divd passed to util/loft_surface.m by loft.m (must match loft.m): number of loft point pairs
 PARAMS.SHOW_SURFACE = 1;   % 1 = also draw the lofted .ply surface
 PARAMS.SHOW_FIGURES = 1;   % 1 = draw the figures (off for now: one set per surface)
-PARAMS.RESULTS_FILE = fullfile(pwd, 'tmp', 'cross_rotation_results.mat');   % per-(view, surface) results, read by Occlusion_2D_filter.m ('' = do not save)
+PARAMS.RESULTS_FILE = fullfile(pwd, 'tmp', 'cross_rotation_results.mat');
 PARAMS.Linear_Interpolaiton_visualization = 1;   % 1 = extra figure like Linear_Interpolaiton_visualization.m (covered grid cells, grid, curves 1/2, other edges, GT 2D edge overlay)
 PARAMS.DISPLAY_FIGURES = 0;   % 0 = no figures at all (overrides the two toggles above), 1 = use the toggles above as set
 if PARAMS.DISPLAY_FIGURES == 0
@@ -40,10 +41,16 @@ inputCurves = load(fullfile(pwd, 'tmp', 'preProcessedCurves.mat')).preProcessedC
 % ======================================================================
 % GT 2D edge points of the camera view (shared by all surfaces)
 % (lookup built by tools/GT_edge_corresp_construction.py)
-% Pipeline curve k (1-based) <-> GT curve_id k-1 (0-based).
 % ======================================================================
 corr = jsondecode(fileread(PARAMS.CORRESP_JSON));
 gtCurveId = corr.curve_id(:);
+gtPts = corr.points;                         % GT 3D samples (row = 1-based point_index)
+if isfield(corr, 'z_flipped') && corr.z_flipped
+    gtPts(:, 3) = -gtPts(:, 3);              % JSON stores z negated relative to the pipeline curves
+end
+% pipeline curve k -> GT curve_id, matched by 3D geometry (NOT k-1: the GT keeps
+% only the sharp CAD curves and renumbers them); NaN = no GT counterpart
+pipe2gt = pipeline_to_gt_curve_ids(inputCurves, corr);
 if (ischar(PARAMS.VIEW_ID) || isstring(PARAMS.VIEW_ID)) && strcmpi(PARAMS.VIEW_ID, 'all')
     viewIds = 0:corr.n_views - 1;
 else
@@ -77,6 +84,7 @@ end
 if isempty(plyFiles)
     error('No .ply surfaces found in %s (PLY_NAME = "%s")', PARAMS.PLY_DIR, strjoin(cellstr(PARAMS.PLY_NAME), ', '));
 end
+
 nSurf = numel(plyFiles);
 nView = numel(viewIds);
 fprintf('Processing %d surfaces x %d views from %s\n', nSurf, nView, PARAMS.PLY_DIR);
@@ -120,6 +128,9 @@ for vi = 1:nView
     end
 end
 
+loftPairsFor = '';   % .ply whose loft pairs are currently loaded in loftL1 / loftL2
+loftL1 = [];
+loftL2 = [];
 for s = 1:nSurf
 fprintf('\n===== SURFACE [%d/%d] %s: all %d views =====\n', s, nSurf, plyFiles(s).name, nView);
 for vi = 1:nView
@@ -155,7 +166,7 @@ for vi = 1:nView
     curve2 = inputCurves{pairId(2)};
 
     % GT 2D edge points of the camera view associated with curve 1 / curve 2
-    curveSel = {pairId(1) - 1, pairId(2) - 1};
+    curveSel = {pipe2gt(pairId(1)), pipe2gt(pairId(2))};
     edgeSets = cell(1, 2);
     for c = 1:2
         mask = gtCurveId(ptIdx) == curveSel{c};
@@ -169,46 +180,69 @@ for vi = 1:nView
 
     % ======================================================================
     % Figure 3: linear interpolation between curve 1 and curve 2 (2D, this view)
-    % Both 2D point sets are ordered along the curve (3D sample order),
-    % paired by normalized arc length, aligned in direction, and blended:
-    %   P(t) = (1 - t) * curve1(s) + t * curve2(s),  t in [0, 1]
+    % The point pairs are the lofted surface's own pairs (read_loft_pairs):
+    % the pipeline's util/loft_surface.m (same call as loft.m) builds the mesh
+    % rung by rung, each rung = [curve 1 point, in-between points, its curve 2
+    % partner], so the first / last vertex of every rung is a pair (already
+    % flipped for _reverse surfaces). Each pair's 3D points are mapped to the nearest GT
+    % 3D sample on the same curve; a pair is used only if BOTH samples are
+    % visible (have a 2D edge point) in this view. Visible points whose
+    % partner is hidden are LEFT OUT of the interpolation (drawn bright
+    % yellow) -- on either curve, at the ends or in the middle.
+    % The paired points are then blended:
+    %   P(t) = (1 - t) * curve1(i) + t * curve2(i),  t in [0, 1]
     % ======================================================================
-    A = order_curve_points(e1(:, 1:2));
-    B = order_curve_points(e2(:, 1:2));
-    if size(A, 1) < 2 || size(B, 1) < 2
-        warning('Need >= 2 edge points on both curves in view %d (curve 1: %d, curve 2: %d); skipping interpolation.', ...
-                PARAMS.VIEW_ID, size(A, 1), size(B, 1));
+    if ~strcmp(loftPairsFor, plyPath)        % computed once per surface, reused for every view
+        tokDir = regexp(plyName, '_(normal|reverse)', 'tokens', 'once');
+        if isempty(tokDir)
+            warning('No _normal / _reverse in "%s"; assuming _normal.', plyName);
+            tokDir = {'normal'};
+        end
+        [loftL1, loftL2] = read_loft_pairs(curve1, curve2, strcmp(tokDir{1}, 'reverse'), PARAMS.LOFT_DIVD);
+        loftPairsFor = plyPath;
+    end
+    if isempty(loftL1)
+        warning('Unexpected loft_surface vertex layout for "%s" (see read_loft_pairs); skipping.', plyName);
+        resStatus(r) = "bad loft layout";
+        continue;
+    end
+    [A, B, leftA, leftB] = loft_pairs_2d(loftL1, loftL2, gtPts, gtCurveId, ...
+                                          [curveSel{:}], ptIdx, edgePts);
+    if size(A, 1) < 2
+        warning('Need >= 2 loft pairs with both points visible in view %d (got %d; curve 1: %d, curve 2: %d edge points); skipping interpolation.', ...
+                PARAMS.VIEW_ID, size(A, 1), size(e1, 1), size(e2, 1));
         resStatus(r) = "too few edge points";
     else
-        % Pair points by normalized arc length. The curve with more edge points is
-        % kept as-is (real detected points); the other is sampled at the same
-        % arc-length positions.
-        if size(A, 1) >= size(B, 1)
-            B = sample_polyline_at(B, arclength_fractions(A));
-        else
-            A = sample_polyline_at(A, arclength_fractions(B));
-        end
-        % align direction: flip curve 2 if that makes the rungs shorter
-        if norm(A(1, :) - B(end, :)) + norm(A(end, :) - B(1, :)) < ...
-           norm(A(1, :) - B(1, :)) + norm(A(end, :) - B(end, :))
-            B = flipud(B);
-        end
+        leftOut = [leftA; leftB];
+        fprintf('Loft pairs (loft_surface): %d point pairs; left out %d curve 1 point(s), %d curve 2 point(s)\n', ...
+                size(A, 1), size(leftA, 1), size(leftB, 1));
 
         litOut = zeros(0, 3);
         litEdges = zeros(0, 3);
 
-        % Cells covered by the interpolated region (sampled densely along each
-        % rung), then the GT 2D edges inside those cells. The grid is only used
-        % for the lookup -- nothing of it is drawn. Edges that are not on curve 1
-        % or curve 2 are the red "lit" points of Occlusion_2D.m.
+        % Cells covered by the interpolated region, then the GT 2D edges inside
+        % those cells. The region is sampled densely over every strip (quad)
+        % between consecutive rungs -- across the strip AND along it -- so a
+        % wide strip (e.g. where left-out points were skipped) leaves no gap.
+        % The grid is only used for the lookup -- nothing of it is drawn.
+        % Edges that are not on curve 1 or curve 2 are the red "lit" points of
+        % Occlusion_2D.m.
         if PARAMS.GRID_CELL_SIZE > 0
-            nAlong = max(2, ceil(max(sqrt(sum((A - B).^2, 2))) / (PARAMS.GRID_CELL_SIZE / 4)) + 1);
+            step = PARAMS.GRID_CELL_SIZE / 4;
+            nAlong = max(2, ceil(max(sqrt(sum((A - B).^2, 2))) / step) + 1);
             tDense = linspace(0, 1, nAlong);
             nA = size(A, 1);
-            regionPts = zeros(nA * nAlong, 2);
-            for k = 1:nA
-                regionPts((k - 1) * nAlong + (1:nAlong), :) = (1 - tDense') * A(k, :) + tDense' * B(k, :);
+            stripPts = cell(nA - 1, 1);
+            for k = 1:nA - 1
+                gap = max(norm(A(k + 1, :) - A(k, :)), norm(B(k + 1, :) - B(k, :)));
+                u = linspace(0, 1, max(2, ceil(gap / step) + 1))';
+                Ak = (1 - u) * A(k, :) + u * A(k + 1, :);   % along curve 1 within the strip
+                Bk = (1 - u) * B(k, :) + u * B(k + 1, :);   % along curve 2 within the strip
+                X = Ak(:, 1) * (1 - tDense) + Bk(:, 1) * tDense;
+                Y = Ak(:, 2) * (1 - tDense) + Bk(:, 2) * tDense;
+                stripPts{k} = [X(:), Y(:)];
             end
+            regionPts = vertcat(stripPts{:});
             [regionIds, regionCol, regionRow, gridInfo] = ...
                 arbitarary_edge_to_Grid_assocication(regionPts, PARAMS.GRID_CELL_SIZE, imgSize);
             [coveredIds, firstIdx] = unique(regionIds(~isnan(regionIds)));
@@ -263,7 +297,10 @@ for vi = 1:nView
                           'DisplayName', sprintf('Curve 1 (id %d) edge points', pairId(1)));
             hG2 = scatter(axG, B(:, 1), B(:, 2), 22, [1 0 0], 'filled', ...
                           'DisplayName', sprintf('Curve 2 (id %d) edge points', pairId(2)));
-            legendG = [hG1, hG2, legendG];
+            hGL = scatter(axG, leftOut(:, 1), leftOut(:, 2), 22, [1 1 0], 'filled', ...
+                          'MarkerEdgeColor', 'k', 'LineWidth', 0.5, ...
+                          'DisplayName', sprintf('Left out (not interpolated): %d', size(leftOut, 1)));
+            legendG = [hG1, hG2, hGL, legendG];
 
             axis(axG, 'equal');
             xlim(axG, [0 imgSize - 1]);
@@ -309,6 +346,9 @@ for vi = 1:nView
                           'DisplayName', sprintf('Curve 1 (id %d) edge points', pairId(1)));
             h32 = scatter(ax3, B(:, 1), B(:, 2), 22, [0 0.3 1], 'filled', ...
                           'DisplayName', sprintf('Curve 2 (id %d) edge points', pairId(2)));
+            h3L = scatter(ax3, leftOut(:, 1), leftOut(:, 2), 22, [1 1 0], 'filled', ...
+                          'MarkerEdgeColor', 'k', 'LineWidth', 0.5, ...
+                          'DisplayName', sprintf('Left out (not interpolated): %d', size(leftOut, 1)));
             hLit = scatter(ax3, litOut(:, 1), litOut(:, 2), 24, [0 0.7 0], 'filled', ...
                            'MarkerEdgeColor', 'k', 'LineWidth', 0.5, ...
                            'DisplayName', sprintf('Lit, not on curve 1/2: %d', size(litOut, 1)));
@@ -323,7 +363,7 @@ for vi = 1:nView
             set_pixel_axes(ax3, imgSize);
             title(ax3, sprintf('View %d: linear interpolation between curve %d and curve %d (%d steps)', ...
                   PARAMS.VIEW_ID, pairId(1), pairId(2), PARAMS.INTERP_STEPS));
-            legend(ax3, [h31, h32, hLit, hVec], 'Location', 'southoutside', 'Orientation', 'horizontal');
+            legend(ax3, [h31, h32, h3L, hLit, hVec], 'Location', 'southoutside', 'Orientation', 'horizontal');
             hold(ax3, 'off');
         end
 
@@ -362,19 +402,38 @@ for vi = 1:nView
         if ~isempty(litOut)
             litOutR = xform(litOut(:, 1:2));
         end
+        leftOutR = zeros(0, 2);
+        if ~isempty(leftOut)
+            leftOutR = xform(leftOut);
+        end
 
-        % Non c1/c2 points at or above the top of EITHER curve, or at or below the
-        % bottom of EITHER curve, are automatically "outside region" (orange). So
-        % every remaining point has a c1 point and a c2 point strictly above and
-        % strictly below it. For those, a thin light-blue dotted horizontal line
-        % is drawn at their y.
-        yMin = max(min(Ar(:, 2)), min(Br(:, 2)));
-        yMax = min(max(Ar(:, 2)), max(Br(:, 2)));
+        % yMin / yMax span BOTH curves: the lowest y of any c1 or c2 point and
+        % the highest y of any c1 or c2 point. Non c1/c2 points at or beyond
+        % these are automatically "outside region" (orange). A remaining point
+        % may still lack a c1 or c2 point above/below it (the curves can cover
+        % different y ranges); the NaN neighbor then makes the cross-product
+        % test classify it as outside. For the remaining points, a thin
+        % light-blue dotted horizontal line is drawn at their y.
+        yMin = min(min(Ar(:, 2)), min(Br(:, 2)));
+        yMax = max(max(Ar(:, 2)), max(Br(:, 2)));
         isOutside = litOutR(:, 2) <= yMin | litOutR(:, 2) >= yMax;
         outsideR = litOutR(isOutside, :);
         remainR = litOutR(~isOutside, :);
         fprintf('Non c1/c2 points: %d outside region (y outside [%.2f, %.2f]), %d remaining\n', ...
                 size(outsideR, 1), yMin, yMax, size(remainR, 1));
+
+        % Fixed quad vertices (end points of c1 and c2), used for every green point.
+        % The rung with the higher mean y is "above", the other "below".
+        if mean([Ar(1, 2), Br(1, 2)]) >= mean([Ar(end, 2), Br(end, 2)])
+            iTop = 1;  iBot = size(Ar, 1);
+        else
+            iTop = size(Ar, 1);  iBot = 1;
+        end
+        iTopB = iTop * (iTop == 1) + size(Br, 1) * (iTop ~= 1);
+        iBotB = iBot * (iBot == 1) + size(Br, 1) * (iBot ~= 1);
+        c1Above = Ar(iTop, :);   c1Below = Ar(iBot, :);
+        c2Above = Br(iTopB, :);  c2Below = Br(iBotB, :);
+        quadV = [c1Above; c1Below; c2Above; c2Below];
 
         if PARAMS.SHOW_FIGURES == 1
             fig4 = figure('Name', sprintf('2D interpolation, rotated - view %d - curve pair (%d, %d)', PARAMS.VIEW_ID, pairId(1), pairId(2)), ...
@@ -390,10 +449,17 @@ for vi = 1:nView
                 scatter(ax4, P(:, 1), P(:, 2), 8, (1 - t) * [1 0 0] + t * [0 0.3 1], 'filled', ...
                         'HandleVisibility', 'off');
             end
-            h41 = scatter(ax4, Ar(:, 1), Ar(:, 2), 22, [1 0 0], 'filled', ...
+            % yellow highlight under the 4 quad vertices (drawn first = halo)
+            hQuad4 = scatter(ax4, quadV(:, 1), quadV(:, 2), 130, [1 0.9 0], 'filled', ...
+                             'MarkerEdgeColor', 'k', 'LineWidth', 0.75, ...
+                             'DisplayName', 'Quad vertices (c1/c2 end points)');
+            h41 = scatter(ax4, Ar(:, 1), Ar(:, 2), 22, [1 0 0], 'filled',...
                           'DisplayName', sprintf('Curve 1 (id %d) edge points', pairId(1)));
             h42 = scatter(ax4, Br(:, 1), Br(:, 2), 22, [0 0.3 1], 'filled', ...
                           'DisplayName', sprintf('Curve 2 (id %d) edge points', pairId(2)));
+            h4L = scatter(ax4, leftOutR(:, 1), leftOutR(:, 2), 22, [1 1 0], 'filled', ...
+                          'MarkerEdgeColor', 'k', 'LineWidth', 0.5, ...
+                          'DisplayName', sprintf('Left out (not interpolated): %d', size(leftOutR, 1)));
 
             for k = 1:size(remainR, 1)
                 yline(ax4, remainR(k, 2), ':', 'Color', [0.55 0.8 1], 'LineWidth', 0.5, ...
@@ -414,19 +480,19 @@ for vi = 1:nView
             ylabel(ax4, 'y (px, rotated)');
             title(ax4, sprintf('View %d: rotated so the longest end vector (%s end) lies on +x from the origin', ...
                   PARAMS.VIEW_ID, end_name(longIdx)));
-            legend(ax4, [h41, h42, hLit4, hOut4], 'Location', 'southoutside', 'Orientation', 'horizontal');
+            legend(ax4, [h41, h42, h4L, hQuad4, hLit4, hOut4], 'Location', 'southoutside', 'Orientation', 'horizontal');
             hold(ax4, 'off');
         end
         % ==================================================================
         % One figure per remaining green point (the ones with a dotted line):
-        % the green point + the closest c1 / c2 point above and below its y
-        % (closest in y), i.e. 5 points total.
+        % the green point + the FIXED quad vertices: the end points of c1 and
+        % c2 (same for every green point), i.e. 5 points total. The start rung
+        % (c1 start, c2 start) and the finish rung (c1 end, c2 end) correspond,
+        % so the rung with the higher mean y gives "above", the other "below".
         % ==================================================================
         isWithin = false(size(remainR, 1), 1);   % per green point: true = within region
         for k = 1:size(remainR, 1)
             g = remainR(k, :);
-            [c1Above, c1Below] = nearest_above_below(Ar, g(2));
-            [c2Above, c2Below] = nearest_above_below(Br, g(2));
 
             % Cross-product vectors, P = green point. The points are 2D, so they
             % are lifted to z = 0 and each d is a 3-vector [0 0 dz]; the sign of
@@ -441,14 +507,6 @@ for vi = 1:nView
             d2 = cross_xy(c1Above - c1Below, g - c1Below);
             d3 = cross_xy(c1Below - c2Below, g - c2Below);
             d4 = cross_xy(c2Below - c2Above, g - c2Above);
-            fprintf('Green point %d/%d (%.2f, %.2f):\n', k, size(remainR, 1), g(1), g(2));
-            % "P with a bar on top" = P + combining overline (U+0305), so the
-            % console matches the bar symbols in the figure.
-            Pb = 'Pbar';   % plain ASCII: the U+0305 combining char can hang the VS Code terminal
-            fprintf('  d1 = (Pc2 - Pc1) x (P - Pc1) = [%.4f %.4f %.4f]\n', d1);
-            fprintf('  d2 = (Pc1 - %sc1) x (P - %sc1) = [%.4f %.4f %.4f]\n', Pb, Pb, d2);
-            fprintf('  d3 = (%sc1 - %sc2) x (P - %sc2) = [%.4f %.4f %.4f]\n', Pb, Pb, Pb, d3);
-            fprintf('  d4 = (%sc2 - Pc2) x (P - Pc2) = [%.4f %.4f %.4f]\n', Pb, d4);
 
             % Classify the green point: all four d point the same way along z
             % (all into the page or all out of the page) -> within the region;
@@ -462,45 +520,7 @@ for vi = 1:nView
             else
                 clsLabel = 'OUTSIDE region (d1-d4 do not all share one z direction)';
             end
-            fprintf('  -> %s\n', clsLabel);
-
-            if PARAMS.SHOW_FIGURES == 1
-                figK = figure('Name', sprintf('Green point %d/%d - y = %.2f', k, size(remainR, 1), g(2)), ...
-                              'NumberTitle', 'off');
-                axK = axes(figK);
-                hold(axK, 'on');
-                yline(axK, g(2), ':', 'Color', [0.55 0.8 1], 'LineWidth', 0.5, 'HandleVisibility', 'off');
-                hK1a = scatter(axK, c1Above(1), c1Above(2), 40, [1 0 0], 'filled', 'DisplayName', '$P_{c1}$ (curve 1, above)');
-                hK1b = scatter(axK, c1Below(1), c1Below(2), 40, [1 0 0], 'filled', 'DisplayName', '$\bar{P}_{c1}$ (curve 1, below)');
-                hK2a = scatter(axK, c2Above(1), c2Above(2), 40, [0 0.3 1], 'filled', 'DisplayName', '$P_{c2}$ (curve 2, above)');
-                hK2b = scatter(axK, c2Below(1), c2Below(2), 40, [0 0.3 1], 'filled', 'DisplayName', '$\bar{P}_{c2}$ (curve 2, below)');
-                % labels next to the dots
-                text(axK, c1Above(1), c1Above(2), '  $P_{c1}$', 'Interpreter', 'latex', 'Color', [1 0 0], 'FontWeight', 'bold');
-                text(axK, c1Below(1), c1Below(2), '  $\bar{P}_{c1}$', 'Interpreter', 'latex', 'Color', [1 0 0], 'FontWeight', 'bold');
-                text(axK, c2Above(1), c2Above(2), '  $P_{c2}$', 'Interpreter', 'latex', 'Color', [0 0.3 1], 'FontWeight', 'bold');
-                text(axK, c2Below(1), c2Below(2), '  $\bar{P}_{c2}$', 'Interpreter', 'latex', 'Color', [0 0.3 1], 'FontWeight', 'bold');
-                hKg = scatter(axK, g(1), g(2), 50, [0 0.7 0], 'filled', 'MarkerEdgeColor', 'k', ...
-                              'DisplayName', 'Lit, not on curve 1/2');
-                % zoom to just the (up to) 5 points, with a margin
-                allK = [c1Above; c1Below; c2Above; c2Below; g];
-                allK = allK(~any(isnan(allK), 2), :);
-                lo = min(allK, [], 1);
-                hi = max(allK, [], 1);
-                % x and y are scaled independently (no 'axis equal') so the x range
-                % hugs the points' x extent
-                padX = 0.25 * max(hi(1) - lo(1), 1);
-                padY = 0.25 * max(hi(2) - lo(2), 1);
-                xlim(axK, [lo(1) - padX, hi(1) + padX]);
-                ylim(axK, [lo(2) - padY, hi(2) + padY]);
-                set(axK, 'YDir', 'normal', 'Box', 'on');
-                xlabel(axK, 'x (px, rotated)');
-                ylabel(axK, 'y (px, rotated)');
-                title(axK, {sprintf('Green point (%.2f, %.2f) with nearest c1/c2 points above and below', g(1), g(2)), ...
-                            sprintf('dz: d1 %.2f, d2 %.2f, d3 %.2f, d4 %.2f  ->  %s', ...
-                                    d1(3), d2(3), d3(3), d4(3), clsLabel)});
-                legend(axK, [hK1a, hK1b, hK2a, hK2b, hKg], 'Interpreter', 'latex', 'Location', 'southoutside', 'Orientation', 'horizontal');
-                hold(axK, 'off');
-            end
+            % fprintf('  -> %s\n', clsLabel);   % silenced: WITHIN/OUTSIDE terminal output
         end
 
         fprintf('Green points: %d within region, %d outside region (of %d)\n', ...
@@ -589,6 +609,75 @@ if size(P, 1) < 2
 end
 keep = [true; any(abs(diff(P, 1, 1)) > 1e-9, 2)];
 P = P(keep, :);
+end
+
+function [L1, L2] = read_loft_pairs(curve1, curve2, isReverse, divd)
+%READ_LOFT_PAIRS The point pairs of a lofted surface, from the pipeline's own
+% lofting function util/loft_surface.m (called by loft.m with divd = 30).
+% loft_surface builds the mesh rung by rung: for each of its divd pairs,
+% divd+1 vertices [curve 1 point, divd-1 in-between points, curve 2 partner],
+% so of its divd*(divd+1) vertices
+%   L1(i, :) = vertex (i-1)*(divd+1) + 1   (loft point i on curve 1)
+%   L2(i, :) = vertex i*(divd+1)           (its partner on curve 2; for a
+%                                           _reverse surface already flipped)
+% (The saved .ply cannot be used for this: writeSurfaceMesh merges duplicate
+% vertices -- e.g. curves sharing an end point -- which breaks the rung layout.)
+% Returns empty L1 / L2 if the vertex layout is not divd*(divd+1).
+V = loft_surface(curve1, curve2, isReverse, divd);
+L1 = [];
+L2 = [];
+if size(V, 1) ~= divd * (divd + 1)
+    return;
+end
+L1 = V(1:divd + 1:end, :);
+L2 = V(divd + 1:divd + 1:end, :);
+end
+
+function [A, B, leftA, leftB] = loft_pairs_2d(L1, L2, gtPts, gtCurveId, gtIds, ptIdx, edgePts)
+%LOFT_PAIRS_2D 2D point pairs of a curve pair in one view, from the loft
+% pairs L1(i) <-> L2(i) (3D, from read_loft_pairs).
+% Each loft point is mapped to its nearest GT 3D sample on the same curve
+% (gtIds = [GT curve id of curve 1, of curve 2]). Pair i is used only if both
+% of its GT samples are visible in this view (appear in ptIdx with a 2D edge point).
+% A, B (k x 2):   2D points of the used pairs, in loft order (A(j) <-> B(j))
+% leftA, leftB:   visible 2D points of curve 1 / 2 that are in no used pair
+%                 because their partner is hidden -> left out
+[near1, own1, vis1, xy1] = loft_side(L1, gtIds(1), gtPts, gtCurveId, ptIdx, edgePts);
+[near2, own2, vis2, xy2] = loft_side(L2, gtIds(2), gtPts, gtCurveId, ptIdx, edgePts);
+
+used = vis1(near1) & vis2(near2);            % per loft pair: both ends visible
+i1 = near1(used);
+i2 = near2(used);
+% several loft points can map to the same GT sample: drop repeated pairs
+keep = true(size(i1));
+keep(2:end) = diff(i1) ~= 0 | diff(i2) ~= 0;
+i1 = i1(keep);
+i2 = i2(keep);
+A = xy1(i1, :);
+B = xy2(i2, :);
+
+% a visible GT sample is left out when it is in no used pair AND the loft
+% pair it belongs to (nearest loft point) is not used, i.e. its partner is hidden
+out1 = vis1 & ~ismember((1:numel(vis1))', i1) & ~used(own1);
+out2 = vis2 & ~ismember((1:numel(vis2))', i2) & ~used(own2);
+leftA = xy1(out1, :);
+leftB = xy2(out2, :);
+end
+
+function [near, own, vis, xy] = loft_side(L, gid, gtPts, gtCurveId, ptIdx, edgePts)
+%LOFT_SIDE For one curve: GT samples g of GT curve gid,
+%   near(i) = GT sample (index into g) nearest to loft point L(i)
+%   own(j)  = loft point nearest to GT sample j
+%   vis(j)  = GT sample j has a 2D edge point in this view, xy(j, :) = that point
+g = find(gtCurveId == gid);
+G = gtPts(g, :);
+d2 = sum(L.^2, 2) + sum(G.^2, 2)' - 2 * (L * G');   % nLoft x nGT
+[~, near] = min(d2, [], 2);
+[~, own] = min(d2, [], 1);
+own = own(:);
+[vis, loc] = ismember(g, ptIdx);
+xy = nan(numel(g), 2);
+xy(vis, :) = edgePts(loc(vis), 1:2);
 end
 
 function f = arclength_fractions(P)

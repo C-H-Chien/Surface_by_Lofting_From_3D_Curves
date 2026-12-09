@@ -9,13 +9,13 @@
 
 dataset:
   name: "ABC-NEF"
-  scene: "00000325"
-  curve_graph_file: "auto"
+  scene: "00000146"
+  curve_graph_file: "curve_graph_ABC_NEF_00000146.mat"
   num_views: 50
-
+ 
 run_preferance:
    run_parallel_for: 0
-
+ 
 preprocess:
   smoothing: 0
   smoothing_window: 500

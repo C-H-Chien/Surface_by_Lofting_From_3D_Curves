@@ -1,3 +1,5 @@
+
+%% 
 close all; %% close any old figures
 mfiledir = fileparts(mfilename('fullpath')); %% get the directory of the current script
 cd(mfiledir);
@@ -9,9 +11,15 @@ end
 pipelineTimer = tic;
 timings = struct();
 
+%% Keep only the curves that exist in the GT 3D-2D association file
+disp("Start Assocication_curves_only")
+tic
+Assocication_curves_only;
+timings.assoc_curves_only = toc;
+
 disp("Start pre-process")
 tic
-preProcess_3D_Curves_main;
+preProcess_3D_Curves_main; 
 timings.pre_process = toc;
 
 %% Get the proximity of pairwise curves
@@ -47,6 +55,7 @@ timings.occlusion_2d_filter = toc;
 timings.total = toc(pipelineTimer);
 
 disp("---------------- Timing Summary (seconds) ----------------")
+fprintf("Assocication_curves_only:       %.3f\n", timings.assoc_curves_only);
 fprintf("preProcess_3D_Curves_main:      %.3f\n", timings.pre_process);
 fprintf("proximity_paring:               %.3f\n", timings.proximity_paring);
 fprintf("loft:                           %.3f\n", timings.lofting);
@@ -64,9 +73,9 @@ disp("----------------------------------------------------------")
 %%   3. tmp/filtered_surfaces                  - after occlusion check (final output)
 %% ------------------------------------------------------------------
 %% (defined here, not at the top, because the pipeline scripts call `clearvars`)
-gt_file = fullfile(pwd, 'data', 'ABC-NEF', '00000325', ...
-    '00000325_3062bccff48e47a2b9de05e3_trimesh_020.obj');
-
+gt_file = fullfile(pwd, 'data', 'ABC-NEF', '00000146', ...
+    '00000146_1d9ece3a9c8348a5a11e7153_trimesh_000.obj');
+ 
 eval_stage("Baseline (pre gaussian_curvature_filter)",     fullfile(pwd, 'blender', 'output'), gt_file);
 eval_stage("Gaussian Curvature (pre occlusion_consistency)", fullfile(pwd, 'tmp', 'surfaces_after_curvature_filter'), gt_file);
 eval_stage("Occlusion Consistency (final)",                 fullfile(pwd, 'tmp', 'filtered_surfaces'), gt_file);
