@@ -10,7 +10,7 @@
 %   - independent of how many other points the view has (no grid / y-slab dependence)
 %   - only rows with status "ok" count (views with < 2 c1/c2 points are skipped)
 %   - regionArea ~ 0 -> dens = 0 (degenerate region, nothing inside)
-% Per surface:               score = median of dens over its valid views
+% Per surface:               score = mean of dens over its valid views
 % Threshold:                 Otsu on the scores of all surfaces (adaptive, no fixed number)
 % Filtered out:              score > threshold, but only if the scores really split
 %                            into two groups (separability >= MIN_SEPARABILITY)
@@ -21,11 +21,12 @@ PARAMS.RESULTS_FILE = fullfile(pwd, 'tmp', 'cross_rotation_results.mat');
 if exist('RESULTS_FILE_OVERRIDE', 'var') && ~isempty(RESULTS_FILE_OVERRIDE)   % set by long_run.m to read NO_GRID_METHOD.m's results
     PARAMS.RESULTS_FILE = RESULTS_FILE_OVERRIDE;
 end
-PARAMS.SHOW_HISTOGRAM = false;   % true = show the Otsu histogram figure, false = skip it
+PARAMS.SHOW_HISTOGRAM = true;   % true = show the Otsu histogram figure, false = skip it
 PARAMS.N_BINS = 64;            % histogram bins for Otsu
 PARAMS.MIN_SURFACES = 5;         % fewer decided surfaces than this -> no filtering
 PARAMS.MIN_SEPARABILITY = 0.5;   % Otsu separability (0..1) needed to trust the threshold
-PARAMS.THRESH_SCALE = 1.0;      % >1 = stricter: final threshold = Otsu threshold * THRESH_SCALE
+PARAMS.THRESH_SCALE = 0.7;      % final threshold = Otsu threshold * THRESH_SCALE; surfaces with score > it are removed
+                                 % <1 = tighter (removes more surfaces), >1 = looser (keeps more)
 PARAMS.MIN_SCORE = 0;         % absolute floor: never filter a surface whose score (density of
                                  % points inside its region) is <= this, whatever Otsu says
 
@@ -44,7 +45,7 @@ PARAMS.AREA_UNIT = 1000;         % density is reported per this many px^2 (Otsu 
 PARAMS.SCORE_MODE = 'ratio';      % 'ratio'   = within / green (points tested)  [original]
                                  % 'density' = 1000 * within / regionArea
                                  % 'count'   = within (number of points inside the region; many = bad)
-PARAMS.VIEW_AGG = 'median';        % how a surface combines its valid views: 'sum' or 'median'
+PARAMS.VIEW_AGG = 'mean';        % how a surface combines its valid vPiews: 'sum', 'median' or 'mean'
 frac = zeros(height(results), 1);   % per-row score
 switch PARAMS.SCORE_MODE
     case 'ratio'
@@ -71,8 +72,10 @@ for i = 1:nS
     if nValid(i) > 0
         if strcmp(PARAMS.VIEW_AGG, 'sum')
             score(i) = sum(frac(rows));
-        else
+        elseif strcmp(PARAMS.VIEW_AGG, 'median')
             score(i) = median(frac(rows));
+        else
+            score(i) = mean(frac(rows));
         end
     end
 end
@@ -135,7 +138,7 @@ if PARAMS.SHOW_HISTOGRAM && ~isempty(sc)
             end
         end
     end
-    xlabel('surface score (median points per 1000 px^2 inside region, valid views)');
+    xlabel('surface score (mean points per 1000 px^2 inside region, valid views)');
     ylabel('number of surfaces');
     title(sprintf('Otsu on surface scores: %d surfaces, %d bins, separability = %.3f (needs >= %.2f)', ...
           numel(sc), PARAMS.N_BINS, eta, PARAMS.MIN_SEPARABILITY));
