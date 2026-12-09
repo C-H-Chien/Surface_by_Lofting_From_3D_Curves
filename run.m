@@ -11,6 +11,12 @@ end
 pipelineTimer = tic;
 timings = struct();
 
+%% Keep only the curves that exist in the GT 3D-2D association file
+disp("Start Assocication_curves_only")
+tic
+Assocication_curves_only;
+timings.assoc_curves_only = toc;
+
 disp("Start pre-process")
 tic
 preProcess_3D_Curves_main; 
@@ -49,6 +55,7 @@ timings.occlusion_2d_filter = toc;
 timings.total = toc(pipelineTimer);
 
 disp("---------------- Timing Summary (seconds) ----------------")
+fprintf("Assocication_curves_only:       %.3f\n", timings.assoc_curves_only);
 fprintf("preProcess_3D_Curves_main:      %.3f\n", timings.pre_process);
 fprintf("proximity_paring:               %.3f\n", timings.proximity_paring);
 fprintf("loft:                           %.3f\n", timings.lofting);

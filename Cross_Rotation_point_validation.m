@@ -14,7 +14,7 @@ addpath(fullfile(pwd, 'util', 'plyread'));
 
 % ---- what to run ----
 PARAMS.PLY_DIR  = fullfile(pwd, 'tmp', 'surfaces_after_curvature_filter');
-PARAMS.PLY_NAME = 'loftsurf_14_21_normal.ply';   % '' = run ALL .ply in PLY_DIR; otherwise only this one, e.g. 'loftsurf_8_17_reverse.ply'
+PARAMS.PLY_NAME = '';   % '' = run ALL .ply in PLY_DIR; otherwise only this one, e.g. 'loftsurf_8_17_reverse.ply'
                         % (.ply extension optional; a cell array of names or a wildcard such as 'loftsurf_8_17_*' also works)
 PARAMS.GT_FILE  = fullfile(pwd, 'data', 'ABC-NEF', '00000146', ...
     '00000146_1d9ece3a9c8348a5a11e7153_trimesh_000.obj');
@@ -27,9 +27,8 @@ PARAMS.LOFT_DIVD = 30;      % divd passed to util/loft_surface.m by loft.m (must
 PARAMS.SHOW_SURFACE = 1;   % 1 = also draw the lofted .ply surface
 PARAMS.SHOW_FIGURES = 1;   % 1 = draw the figures (off for now: one set per surface)
 PARAMS.RESULTS_FILE = fullfile(pwd, 'tmp', 'cross_rotation_results.mat');
-PARAMS.NO_GT_DIR = fullfile(pwd, 'tmp', 'surfaces_no_gt_curve');   % surfaces with a curve that has no GT curve are MOVED here (out of PLY_DIR) and never sent to Occlusion_2D_filter.m   % per-(view, surface) results, read by Occlusion_2D_filter.m ('' = do not save)
 PARAMS.Linear_Interpolaiton_visualization = 1;   % 1 = extra figure like Linear_Interpolaiton_visualization.m (covered grid cells, grid, curves 1/2, other edges, GT 2D edge overlay)
-PARAMS.DISPLAY_FIGURES = 1;   % 0 = no figures at all (overrides the two toggles above), 1 = use the toggles above as set
+PARAMS.DISPLAY_FIGURES = 0;   % 0 = no figures at all (overrides the two toggles above), 1 = use the toggles above as set
 if PARAMS.DISPLAY_FIGURES == 0
     PARAMS.SHOW_FIGURES = 0;
     PARAMS.Linear_Interpolaiton_visualization = 0;
@@ -84,36 +83,6 @@ else
 end
 if isempty(plyFiles)
     error('No .ply surfaces found in %s (PLY_NAME = "%s")', PARAMS.PLY_DIR, strjoin(cellstr(PARAMS.PLY_NAME), ', '));
-end
-
-% ---- filter out surfaces whose curve pair has a curve with NO GT curve ----
-% Such a curve (non-sharp CAD curve, e.g. a seam line on a smooth face) has no
-% 2D edge points in ANY view (the GT match is view-independent), so the surface
-% can never be validated. It is moved out of PLY_DIR into PARAMS.NO_GT_DIR, so
-% Occlusion_2D_filter.m (which copies every .ply in PLY_DIR) never sees it.
-noGtMask = false(numel(plyFiles), 1);
-for s = 1:numel(plyFiles)
-    tok = regexp(plyFiles(s).name, '^loftsurf_(\d+)_(\d+)', 'tokens', 'once');
-    if isempty(tok), continue; end
-    pairId = [str2double(tok{1}), str2double(tok{2})];
-    if any(pairId < 1) || any(pairId > numel(inputCurves)), continue; end
-    noGtMask(s) = any(isnan(pipe2gt(pairId)));
-end
-if any(noGtMask)
-    if ~exist(PARAMS.NO_GT_DIR, 'dir')
-        mkdir(PARAMS.NO_GT_DIR);
-    end
-    for s = find(noGtMask)'
-        tok = regexp(plyFiles(s).name, '^loftsurf_(\d+)_(\d+)', 'tokens', 'once');
-        pairId = [str2double(tok{1}), str2double(tok{2})];
-        noGtCurves = pairId(isnan(pipe2gt(pairId)));
-        fprintf('FILTERED OUT: %s -- curve pair (%d, %d): curve %s has no GT curve (non-sharp CAD curve), so it has no 2D edge points in any view.\n', ...
-                plyFiles(s).name, pairId(1), pairId(2), strjoin(string(noGtCurves), ' and '));
-        movefile(fullfile(plyFiles(s).folder, plyFiles(s).name), fullfile(PARAMS.NO_GT_DIR, plyFiles(s).name), 'f');
-    end
-    fprintf('Filtered out %d surface(s) with a no-GT curve (moved to %s): %s\n', nnz(noGtMask), PARAMS.NO_GT_DIR, ...
-            strjoin(string({plyFiles(noGtMask).name}), ', '));
-    plyFiles = plyFiles(~noGtMask);
 end
 
 nSurf = numel(plyFiles);
@@ -198,10 +167,6 @@ for vi = 1:nView
 
     % GT 2D edge points of the camera view associated with curve 1 / curve 2
     curveSel = {pipe2gt(pairId(1)), pipe2gt(pairId(2))};
-    if any(isnan([curveSel{:}]))   % should not happen: such surfaces are filtered out before the loop
-        resStatus(r) = "no GT curve";
-        continue;
-    end
     edgeSets = cell(1, 2);
     for c = 1:2
         mask = gtCurveId(ptIdx) == curveSel{c};
