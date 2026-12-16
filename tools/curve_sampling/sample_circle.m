@@ -1,6 +1,11 @@
 function [curve_points] = sample_circle(location, radius, x_axis, y_axis, parameters)
 %SAMPLE_CIRCLE Summary of this function goes here
 %   Detailed explanation goes here
+    %> ABC feature YAMLs store interior circle parameters scaled by 1000 (only the
+    %  first/last are in radians). A circle angle never exceeds 2*pi, so rescale those.
+    scaled = abs(parameters) > 2*pi + 1e-6;
+    parameters(scaled) = parameters(scaled) / 1000;
+
     t = repmat(parameters, 3, 1);
     pt = repmat(location', 1, size(parameters, 2)) + radius .* cos(t) .* x_axis' + radius .* sin(t) .* y_axis';
     

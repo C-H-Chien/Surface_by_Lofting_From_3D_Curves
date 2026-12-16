@@ -181,7 +181,7 @@ hold(ax, 'off');
 end
 
 function p = default_corresp_json()
-p = fullfile(pwd, 'tools', 'GT_edge_corresp_ABC_NEF', 'GT_3D_2D_assoc_0325.json');
+p = fullfile(pwd, 'tools', 'GT_edge_corresp_ABC_NEF', 'GT_3D_2D_assoc_0006.json');
 end
 
 function edges = load_gt_view_edges(jsonPath, viewId)

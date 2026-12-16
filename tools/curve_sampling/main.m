@@ -3,16 +3,22 @@ close all;
 
 import yaml.*
 mfiledir = fileparts(mfilename('fullpath'));
+addpath(mfiledir);                      %> +yaml package and sample_*.m, regardless of current folder
 addpath(fullfile(mfiledir, "bspline/"));
 
 %> Use abc_0000_feat_v00/00000325 as example
-media_storage = "/media/chchien/843557f5-9293-49aa-8fb8-c1fc6c72f7ea/";
 dataset_name = "ABC-NEF/";
-dataset_path = "/home/chchien/datasets/";
-object_tag = "00000325";
-save_curve_mat_file = 0;
+%> Resolve <repo root>/ABC-NEF/feat relative to this script, not MATLAB's current folder
+feature_PATH = fullfile(mfiledir, "..", "..", "ABC-NEF", "feat");
+object_tag = "00000146";
+save_curve_mat_file = 1;
 
-ymlPath = fullfile(media_storage, dataset_path, dataset_name, object_tag, strcat(object_tag, ".yml"));
+%> Feature files are named <object_tag>_<hash>_features_<nnn>.yml
+yml_files = dir(fullfile(feature_PATH, strcat(object_tag, "_*features*.yml")));
+if isempty(yml_files)
+    error("No feature YAML for object %s in %s", object_tag, feature_PATH);
+end
+ymlPath = fullfile(feature_PATH, yml_files(1).name);
 data = yaml.loadFile(ymlPath);
 curves = data.curves;
 
@@ -91,7 +97,7 @@ else
 end
 
 %>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
-num_of_colors = size(c, 1);
+num_of_colors = numel(final_curves);
 rand_colors = rand(num_of_colors, 3);
 for i = 1:size(final_curves, 2)
     c = final_curves{i};
@@ -110,5 +116,10 @@ set(gcf,'color','w');
 
 if save_curve_mat_file == 1
     complete_curve_graph = final_curves;
-    save(strcat("curve_graph_ABC_NEF_", object_tag, ".mat"), "complete_curve_graph");
+    %> Save to <repo root>/data/ABC-NEF, relative to this script
+    save_dir = fullfile(mfiledir, "..", "..", "data", "ABC-NEF");
+    if ~exist(save_dir, "dir")
+        mkdir(save_dir);
+    end
+    save(fullfile(save_dir, strcat("curve_graph_ABC_NEF_", object_tag, ".mat")), "complete_curve_graph");
 end
