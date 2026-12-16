@@ -32,11 +32,17 @@ tic
 gaussian_curvature_filter;
 timings.gaussian_curvature_filter = toc;
 
-%% Do occlusion reasoning
-disp("Start occlusion_consistency_check")
+%% 2D occlusion reasoning: per (view, surface) cross-rotation point validation
+disp("Start Cross_Rotation_point_validation")
 tic
-occlusion_consistency_check;
-timings.occlusion_consistency_check = toc;
+Cross_Rotation_point_validation;
+timings.cross_rotation = toc;
+
+%% Filter surfaces from the cross-rotation results (Otsu)
+disp("Start Occlusion_2D_filter")
+tic
+Occlusion_2D_filter;
+timings.occlusion_2d_filter = toc;
 
 timings.total = toc(pipelineTimer);
 
@@ -45,11 +51,10 @@ fprintf("preProcess_3D_Curves_main:      %.3f\n", timings.pre_process);
 fprintf("proximity_paring:               %.3f\n", timings.proximity_paring);
 fprintf("loft:                           %.3f\n", timings.lofting);
 fprintf("gaussian_curvature_filter:      %.3f\n", timings.gaussian_curvature_filter);
-fprintf("occlusion_consistency_check:    %.3f\n", timings.occlusion_consistency_check);
+fprintf("Cross_Rotation_point_validation:%.3f\n", timings.cross_rotation);
+fprintf("Occlusion_2D_filter:            %.3f\n", timings.occlusion_2d_filter);
 fprintf("TOTAL:                          %.3f\n", timings.total);
 disp("----------------------------------------------------------")
-
-disp("Finished")
 
 %% ------------------------------------------------------------------
 %% Evaluation at the three pipeline points.
@@ -65,6 +70,22 @@ gt_file = fullfile(pwd, 'data', 'ABC-NEF', '00000325', ...
 eval_stage("Baseline (pre gaussian_curvature_filter)",     fullfile(pwd, 'blender', 'output'), gt_file);
 eval_stage("Gaussian Curvature (pre occlusion_consistency)", fullfile(pwd, 'tmp', 'surfaces_after_curvature_filter'), gt_file);
 eval_stage("Occlusion Consistency (final)",                 fullfile(pwd, 'tmp', 'filtered_surfaces'), gt_file);
+
+%% Surface counts at each pipeline point (shown last)
+nLoft       = count_ply(fullfile(pwd, 'blender', 'output'));
+nCurvature  = count_ply(fullfile(pwd, 'tmp', 'surfaces_after_curvature_filter'));
+nOcclusion  = count_ply(fullfile(pwd, 'tmp', 'filtered_surfaces'));
+disp("---------------- Surface Counts ----------------")
+fprintf("After loft (blender/output):                     %d\n", nLoft);
+fprintf("After gaussian_curvature_filter (surfaces_after_curvature_filter): %d  (removed %d)\n", nCurvature, nLoft - nCurvature);
+fprintf("After Occlusion_2D_filter (filtered_surfaces):   %d  (removed %d)\n", nOcclusion, nCurvature - nOcclusion);
+disp("------------------------------------------------------------------------")
+
+disp("Finished")
+
+function n = count_ply(plyDir)
+    n = numel(dir(fullfile(plyDir, '*.ply')));
+end
 
 function eval_stage(label, plyDir, gt_file)
     fprintf('\n===== Evaluation: %s =====\n', label);
