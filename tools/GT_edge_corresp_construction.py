@@ -45,10 +45,10 @@ MISSING = -2
 # image center.  Overridden by transforms_train.json when that file exists.
 ABC_NEF_FX = 1111.1113654242622
 ABC_NEF_CX = 399.5
-DEFAULT_DATASET_ROOT = Path("/media/chchien/843557f5-9293-49aa-8fb8-c1fc6c72f7ea/home/chchien/datasets/ABC-NEF")
+DEFAULT_DATASET_ROOT = Path(__file__).resolve().parents[1] / "ABC-NEF"
 DEFAULT_ABC_NEF_SRC = DEFAULT_DATASET_ROOT
 DEFAULT_CORRESP_DIR = Path(__file__).resolve().parents[1] / "tools" / "GT_edge_corresp_ABC_NEF"
-LEGACY_ABC_NEF_SRC = Path("/media/chchien/843557f5-9293-49aa-8fb8-c1fc6c72f7ea/home/chchien/datasets/ABC-NEF/obj")
+LEGACY_ABC_NEF_SRC = DEFAULT_DATASET_ROOT / "obj"
 
 # ---------------------------------------------------------------------------
 # Geometry helpers

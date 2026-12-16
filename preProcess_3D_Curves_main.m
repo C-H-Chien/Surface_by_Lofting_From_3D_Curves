@@ -1,30 +1,21 @@
 
 close all;
 clearvars -except pipelineTimer timings;
-
+ 
 addpath(fullfile(pwd, 'util'));
 addpath(fullfile(pwd, 'tools', 'projection'));
 rng(0);
 
 cfg = yaml.loadFile(fullfile(pwd, 'config.yaml'));
 
-%> All curve points (could be very noisy)
-dataset = string(cfg.dataset.name);
-curve_graph_file = string(cfg.dataset.curve_graph_file);
-scene = string(cfg.dataset.scene);
-
-%> Auto-detect curve_graph_file if set to "auto"
-if strcmpi(strtrim(curve_graph_file), "auto")
-    curve_dir = fullfile(pwd, 'data', dataset);
-    files = dir(fullfile(curve_dir, 'curve_graph_*.mat'));
-    if isempty(files)
-        error('Auto-detection failed: no curve_graph_*.mat files found in %s', curve_dir);
-    end
-    curve_graph_file = string(files(1).name);
-    fprintf('[auto] curve_graph_file = %s\n', curve_graph_file);
+%> Input curves: only the curves of the scene's curve graph that exist in the
+%  GT 3D-2D association file. Written by Assocication_curves_only (called in
+%  run.m just before this script).
+associated_curve_file = fullfile(pwd, 'tmp', 'Assocication_curves_only.mat');
+if ~isfile(associated_curve_file)
+    error('%s not found: run Assocication_curves_only before preProcess_3D_Curves_main.', associated_curve_file);
 end
-
-input_curves = load(fullfile(pwd, 'data', dataset, curve_graph_file)).complete_curve_graph;
+input_curves = load(associated_curve_file).complete_curve_graph;
 nCurves = numel(input_curves);
 
 %>>>>>>>>>>>>>>>>>>>>>>>>>>>> Hyper-parameters >>>>>>>>>>>>>>>>>>>>>>>>>>>>
