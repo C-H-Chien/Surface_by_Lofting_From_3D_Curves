@@ -202,7 +202,7 @@ def visualize_meshes(gt_mesh, rec_mesh, title="Normalized GT and Reconstruction"
         gt_vis.visual.vertex_colors = [0, 255, 0, 100]
         rec_vis.visual.vertex_colors = [255, 0, 0, 100]
         scene = trimesh.Scene([gt_vis, rec_vis])
-        scene.show(title=title)
+        scene.show(title=title, flags={'cull': False})
         return
     except Exception as exc:
         print(f"Trimesh mesh viewer unavailable, falling back to point cloud visualization: {exc}")
@@ -319,10 +319,6 @@ def compute_precision_point(rec_mesh, gt_mesh, tau, num_points=100000):
 def eval_per_surface(gt_mesh_path, ply_files, mode='area', tau=0.02, num_points=100000):
     """
     Evaluate precision of each reconstructed PLY against the full GT mesh.
-
-    Per-surface recall against the whole GT is not reported: a single loft
-    patch cannot cover the object, so that number is not meaningful. Use the
-    global evaluation for object-level recall / F1.
     """
     gt_mesh = trimesh.load(gt_mesh_path, force='mesh')
     if gt_mesh.is_empty:
@@ -385,7 +381,7 @@ def print_per_surface_results(results, mode_label, tau):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Evaluate 3D reconstruction using point-based or area coverage metrics.")
-    parser.add_argument('--mode', choices=['point', 'area'], default='area',
+    parser.add_argument('--mode', choices=['point', 'area'], default='point',
                         help='Evaluation mode to use: "point" for point-cloud comparison, "area" for mesh area coverage.')
     parser.add_argument('--gt-file', required=True,
                         help='Path to the ground truth mesh file.')
