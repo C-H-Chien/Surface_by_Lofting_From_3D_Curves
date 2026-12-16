@@ -350,18 +350,19 @@ def eval_per_surface(gt_mesh_path, ply_files, mode='area', tau=0.02, num_points=
     return results
 
 
-def print_per_surface_results(results, mode_label, tau):
+def print_per_surface_results(results, mode_label, tau, tp_precision=90.0):
     """Print a per-surface precision table and summary statistics."""
     print("--- Per-Surface Precision ---")
     print(f"Mode:            {mode_label}")
     print(f"Threshold (tau): {tau}")
-    print(f"{'Surface':<40} {'Precision':>10} {'Area':>12}")
-    print("-" * 64)
+    print(f"TP if precision > {tp_precision:.2f}%")
+    print(f"{'Surface':<40} {'Precision':>10} {'Area':>12} {'TP or FP?':>10}")
+    print("-" * 80)
 
     #> Loop over all PLY files and print the precision and the mesh surface area of that PLY (irrelevant to the area mode)
     for row in results:
-        print(f"{row['file']:<40} {row['precision']:9.2f}% {row['area']:12.4f}")
-
+        label = 'TP' if row['precision'] > tp_precision else 'FP'
+        print(f"{row['file']:<40} {row['precision']:9.2f}% {row['area']:12.4f} {label:>10}")
     # precisions = np.array([row['precision'] for row in results], dtype=float)
     # areas = np.array([row['area'] for row in results], dtype=float)
     # mean_p = float(np.mean(precisions))
@@ -393,6 +394,8 @@ def parse_arguments():
                         help='Number of points to sample per surface for point-based evaluation.')
     parser.add_argument('--per-surface', action='store_true',
                         help='Also report precision for each reconstructed PLY (no per-surface recall).')
+    parser.add_argument('--tp-precision', type=float, default=90.0,
+                        help='Precision percentage above which a reconstructed surface is labeled TP (default: 90).')
     parser.add_argument('--visualize-normalized', action='store_true',
                         help='Visualize normalized ground truth and reconstructed meshes together.')
     return parser.parse_args()
@@ -422,7 +425,7 @@ if __name__ == "__main__":
             tau=args.tau,
             num_points=args.num_points,
         )
-        print_per_surface_results(per_surface_results, mode_label, args.tau)
+        print_per_surface_results(per_surface_results, mode_label, args.tau, tp_precision=args.tp_precision)
 
     if args.mode == 'area':
         rec_meshes = load_reconstructed_meshes(args.filtered_dir)
